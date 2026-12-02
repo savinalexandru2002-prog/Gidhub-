@@ -92,20 +92,16 @@ async function startServer() {
     }
 
     try {
-      // Try root index.html first
       let rawRes = await fetch(`https://api.github.com/repos/${owner}/${repo}/contents/index.html`, { headers });
       if (!rawRes.ok) {
-        // Try public/index.html
         rawRes = await fetch(`https://api.github.com/repos/${owner}/${repo}/contents/public/index.html`, { headers });
       }
       if (!rawRes.ok) {
-        // Try dist/index.html
         rawRes = await fetch(`https://api.github.com/repos/${owner}/${repo}/contents/dist/index.html`, { headers });
       }
 
       if (rawRes.ok) {
         let html = await rawRes.text();
-        // Inject base tag so relative assets try to resolve or show gracefully
         if (!html.includes("<base ")) {
           html = html.replace("<head>", `<head><base href="https://raw.githubusercontent.com/${owner}/${repo}/HEAD/">`);
         }
@@ -116,6 +112,124 @@ async function startServer() {
       return res.status(404).json({ error: "No index.html found in root, public/, or dist/ directory." });
     } catch (err: any) {
       return res.status(500).json({ error: err.message || "Failed to load repo files" });
+    }
+  });
+
+  // Intelligent Project Detection & Auto-Configuration Endpoint
+  app.get("/api/detect-project/:owner/:repo", async (req, res) => {
+    const { owner, repo } = req.params;
+    const githubToken = req.headers["authorization"] || req.headers["x-github-token"];
+    const headers: Record<string, string> = {
+      "User-Agent": "GitHub-Project-Hub-App",
+      "Accept": "application/vnd.github.v3+json"
+    };
+    if (githubToken && typeof githubToken === 'string') {
+      headers["Authorization"] = githubToken.startsWith("Bearer ") || githubToken.startsWith("token ") 
+        ? githubToken 
+        : `Bearer ${githubToken}`;
+    }
+
+    try {
+      // 1. Fetch repo root contents to check for manifest files
+      const rootRes = await fetch(`https://api.github.com/repos/${owner}/${repo}/contents`, { headers });
+      const rootFiles = rootRes.ok ? await rootRes.json() : [];
+      const fileNames = Array.isArray(rootFiles) ? rootFiles.map((f: any) => f.name.toLowerCase()) : [];
+
+      let packageJson: any = null;
+      let hasPackageJson = fileNames.includes("package.json");
+      let hasIndexHtml = fileNames.includes("index.html") || fileNames.includes("public");
+      let hasPython = fileNames.includes("requirements.txt") || fileNames.includes("pyproject.toml") || fileNames.includes("main.py") || fileNames.includes("app.py");
+      let hasDocker = fileNames.includes("dockerfile");
+      let hasRust = fileNames.includes("cargo.toml");
+
+      if (hasPackageJson) {
+        try {
+          const pkgRes = await fetch(`https://api.github.com/repos/${owner}/${repo}/contents/package.json`, {
+            headers: { ...headers, "Accept": "application/vnd.github.v3.raw" }
+          });
+          if (pkgRes.ok) {
+            packageJson = JSON.parse(await pkgRes.text());
+          }
+        } catch {
+          // ignore parse error
+        }
+      }
+
+      // Analyze tech stack
+      let detectedType = "Generic Project";
+      let framework = "Custom / Other";
+      let recommendedEngine: 'stackblitz' | 'direct' | 'homepage' | 'codesandbox' = 'stackblitz';
+      let startCommand = "npm start";
+      let defaultPort = 3000;
+
+      if (packageJson) {
+        const deps = { ...(packageJson.dependencies || {}), ...(packageJson.devDependencies || {}) };
+        
+        if (deps["next"]) {
+          detectedType = "Next.js Fullstack React App";
+          framework = "Next.js";
+          startCommand = "npm run dev";
+          recommendedEngine = "stackblitz";
+        } else if (deps["vite"]) {
+          detectedType = deps["react"] ? "Vite + React Application" : deps["vue"] ? "Vite + Vue Application" : "Vite Web App";
+          framework = deps["react"] ? "React + Vite" : deps["vue"] ? "Vue + Vite" : "Vite";
+          startCommand = "npm run dev";
+          defaultPort = 5173;
+          recommendedEngine = "stackblitz";
+        } else if (deps["react"]) {
+          detectedType = "React Application";
+          framework = "React";
+          startCommand = "npm start";
+          recommendedEngine = "stackblitz";
+        } else if (deps["vue"]) {
+          detectedType = "Vue.js Application";
+          framework = "Vue";
+          startCommand = "npm run serve";
+          recommendedEngine = "stackblitz";
+        } else if (deps["express"] || deps["fastify"] || deps["koa"]) {
+          detectedType = "Node.js Backend Server";
+          framework = "Node / Express";
+          startCommand = "node index.js";
+          recommendedEngine = "codesandbox";
+        } else {
+          detectedType = "Node.js Application";
+          framework = "Node.js";
+          recommendedEngine = "stackblitz";
+        }
+      } else if (hasIndexHtml) {
+        detectedType = "Static Web / HTML5 Application";
+        framework = "HTML5 / JavaScript";
+        recommendedEngine = "direct";
+      } else if (hasPython) {
+        detectedType = "Python Application";
+        framework = "Python";
+        recommendedEngine = "codesandbox";
+      } else if (hasRust) {
+        detectedType = "Rust Cargo Application";
+        framework = "Rust";
+        recommendedEngine = "codesandbox";
+      }
+
+      return res.json({
+        detectedType,
+        framework,
+        recommendedEngine,
+        startCommand,
+        defaultPort,
+        hasIndexHtml,
+        hasPackageJson,
+        hasPython,
+        hasDocker
+      });
+    } catch (error: any) {
+      console.error("Detect Project Error:", error);
+      res.json({
+        detectedType: "Web Project",
+        framework: "Standard",
+        recommendedEngine: "stackblitz",
+        startCommand: "npm run dev",
+        defaultPort: 3000
+      });
     }
   });
 

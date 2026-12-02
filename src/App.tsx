@@ -12,8 +12,19 @@ import {
   Folder, ChevronRight, AlertTriangle, HelpCircle, LogOut, Key,
   Monitor, Layout, Minimize2, Maximize2, X, Square, Wifi, Volume2, Battery,
   Clock, Play, RefreshCcw, Building2, Flame, Eye, ChevronUp, ChevronDown,
-  Smartphone, Tablet, Laptop, RefreshCwOff
+  Smartphone, Tablet, Laptop, RefreshCwOff, Bookmark, BookmarkCheck, History, LogIn, Database
 } from "lucide-react";
+import { auth, googleAuthProvider, signInWithPopup, signOut, User as FirebaseUser } from "./lib/firebase";
+import { 
+  syncUserProfile, 
+  saveBookmark, 
+  removeBookmark, 
+  subscribeBookmarks, 
+  recordProjectRun, 
+  subscribeRuns, 
+  SavedBookmark, 
+  SavedRun 
+} from "./lib/firestoreService";
 
 interface GitHubUser {
   login: string;
@@ -60,6 +71,18 @@ interface AIAnalysis {
   securityNotes: string;
 }
 
+interface ProjectDetectionInfo {
+  detectedType: string;
+  framework: string;
+  recommendedEngine: 'stackblitz' | 'direct' | 'homepage' | 'codesandbox';
+  startCommand: string;
+  defaultPort: number;
+  hasIndexHtml: boolean;
+  hasPackageJson: boolean;
+  hasPython: boolean;
+  hasDocker: boolean;
+}
+
 interface ChatMessage {
   role: 'user' | 'assistant';
   content: string;
@@ -89,7 +112,13 @@ export default function App() {
 
   // View Mode: 'hub' or 'win11'
   const [appMode, setAppMode] = useState<'hub' | 'win11'>('hub');
-  const [activeHubTab, setActiveHubTab] = useState<'owned' | 'starred' | 'orgs' | 'search'>('owned');
+  const [activeHubTab, setActiveHubTab] = useState<'owned' | 'starred' | 'orgs' | 'search' | 'bookmarks'>('owned');
+
+  // Firebase Auth & Firestore State
+  const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
+  const [bookmarks, setBookmarks] = useState<SavedBookmark[]>([]);
+  const [runHistory, setRunHistory] = useState<SavedRun[]>([]);
+  const [authLoading, setAuthLoading] = useState<boolean>(true);
 
   // UI State for Hub (Default sort A-Z)
   const [searchQuery, setSearchQuery] = useState<string>("");
@@ -112,7 +141,7 @@ export default function App() {
 
   // Bottom Running Screen Preview (`să apară un ecran jos`)
   const [runningRepo, setRunningRepo] = useState<Repository | null>(null);
-  const [runningTab, setRunningTab] = useState<'preview' | 'logs' | 'console'>('preview');
+  const [runningTab, setRunningTab] = useState<'preview' | 'logs' | 'console' | 'history'>('preview');
   const [runningLogs, setRunningLogs] = useState<string[]>([]);
   const [isBottomScreenMaximized, setIsBottomScreenMaximized] = useState<boolean>(false);
   const [viewportMode, setViewportMode] = useState<'desktop' | 'tablet' | 'mobile'>('desktop');
@@ -122,6 +151,8 @@ export default function App() {
   const [zrokModalOpen, setZrokModalOpen] = useState<boolean>(false);
   const [iframeKey, setIframeKey] = useState<number>(0);
   const [isIframeLoading, setIsIframeLoading] = useState<boolean>(true);
+  const [projectInfo, setProjectInfo] = useState<ProjectDetectionInfo | null>(null);
+  const [isDetecting, setIsDetecting] = useState<boolean>(false);
 
   // AI Insights State
   const [aiAnalysis, setAiAnalysis] = useState<AIAnalysis | null>(null);
@@ -155,10 +186,78 @@ export default function App() {
     return () => clearInterval(timer);
   }, []);
 
+  // Firebase Auth State Listener
+  useEffect(() => {
+    const unsubscribe = auth.onAuthStateChanged(async (currentUser) => {
+      setFirebaseUser(currentUser);
+      setAuthLoading(false);
+      if (currentUser) {
+        await syncUserProfile(currentUser);
+      }
+    });
+    return () => unsubscribe();
+  }, []);
+
+  // Firestore Real-time Subscriptions (Bookmarks & Runs)
+  useEffect(() => {
+    if (!firebaseUser) {
+      setBookmarks([]);
+      setRunHistory([]);
+      return;
+    }
+    const unsubBookmarks = subscribeBookmarks(firebaseUser.uid, (items) => {
+      setBookmarks(items);
+    });
+    const unsubRuns = subscribeRuns(firebaseUser.uid, (items) => {
+      setRunHistory(items);
+    });
+    return () => {
+      unsubBookmarks();
+      unsubRuns();
+    };
+  }, [firebaseUser]);
+
   const [toast, setToast] = useState<string | null>(null);
   const showToast = (msg: string) => {
     setToast(msg);
     setTimeout(() => setToast(null), 3000);
+  };
+
+  const handleGoogleSignIn = async () => {
+    try {
+      const res = await signInWithPopup(auth, googleAuthProvider);
+      showToast(`Welcome, ${res.user.displayName || res.user.email}! Synced with Firebase.`);
+    } catch (err: any) {
+      showToast("Sign in failed: " + (err.message || String(err)));
+    }
+  };
+
+  const handleGoogleSignOut = async () => {
+    try {
+      await signOut(auth);
+      showToast("Signed out of Firebase.");
+    } catch (err: any) {
+      showToast("Sign out failed: " + err.message);
+    }
+  };
+
+  const handleToggleBookmark = async (repo: Repository, e?: React.MouseEvent) => {
+    if (e) e.stopPropagation();
+    if (!firebaseUser) {
+      showToast("Please sign in with Google to save bookmarks to Firestore!");
+      try {
+        await signInWithPopup(auth, googleAuthProvider);
+      } catch {}
+      return;
+    }
+    const isBookmarked = bookmarks.some(b => b.repoFullName === repo.full_name);
+    if (isBookmarked) {
+      await removeBookmark(firebaseUser.uid, repo.full_name);
+      showToast(`Removed ${repo.name} from cloud bookmarks.`);
+    } else {
+      await saveBookmark(firebaseUser.uid, repo);
+      showToast(`Saved ${repo.name} to Firestore cloud bookmarks!`);
+    }
   };
 
   const handleSaveToken = (newToken: string) => {
@@ -312,28 +411,71 @@ export default function App() {
     }
   };
 
-  const startRunningProject = (repo: Repository) => {
+  const startRunningProject = async (repo: Repository) => {
     setRunningRepo(repo);
     setIsIframeLoading(true);
-    const engine = repo.homepage ? 'homepage' : 'stackblitz';
-    setRunnerEngine(engine);
+    setIsDetecting(true);
+    setProjectInfo(null);
+    setRunningLogs([
+      `[${new Date().toLocaleTimeString()}] Analyzing repository structure & files for ${repo.full_name}...`,
+      `[${new Date().toLocaleTimeString()}] Inspecting manifests (package.json, framework, index.html, scripts)...`
+    ]);
+
+    let detected: ProjectDetectionInfo | null = null;
+    try {
+      const detectRes = await fetch(`/api/detect-project/${repo.full_name}`, {
+        headers: token ? { "Authorization": `Bearer ${token}` } : {}
+      });
+      if (detectRes.ok) {
+        detected = await detectRes.json();
+        setProjectInfo(detected);
+      }
+    } catch {
+      // fallback
+    } finally {
+      setIsDetecting(false);
+    }
+
+    let engine: 'stackblitz' | 'codesandbox' | 'direct' | 'homepage' | 'zrok' = 'stackblitz';
     let url = '';
+
     if (repo.homepage) {
+      engine = 'homepage';
       url = repo.homepage;
+    } else if (detected && detected.recommendedEngine === 'direct' && detected.hasIndexHtml) {
+      engine = 'direct';
+      url = `/api/live-preview/${repo.full_name}`;
+    } else if (detected && detected.recommendedEngine === 'codesandbox') {
+      engine = 'codesandbox';
+      url = `https://codesandbox.io/p/github/${repo.full_name}?embed=1`;
     } else {
+      engine = 'stackblitz';
       url = `https://stackblitz.com/github/${repo.full_name}?embed=1&theme=dark&view=preview`;
     }
+
+    setRunnerEngine(engine);
     setActiveTunnelUrl(url);
     setCustomTunnelUrl(url);
     setIframeKey(k => k + 1);
-    setRunningLogs([
-      `[${new Date().toLocaleTimeString()}] Live Runner initialized for ${repo.full_name}`,
-      `[${new Date().toLocaleTimeString()}] Engine selected: ${engine.toUpperCase()}`,
-      `[${new Date().toLocaleTimeString()}] Target Address: ${url}`,
-      `[${new Date().toLocaleTimeString()}] Container boot sequence starting in WebContainer sandbox...`,
-      `[${new Date().toLocaleTimeString()}] Serving active application in live frame.`
+
+    setRunningLogs(prev => [
+      `[${new Date().toLocaleTimeString()}] 🎯 Project Recognized: ${detected?.detectedType || 'Web App'} (${detected?.framework || 'Modern Web'})`,
+      `[${new Date().toLocaleTimeString()}] ⚙️ Optimal Runner Engine Auto-Selected: ${engine.toUpperCase()}`,
+      `[${new Date().toLocaleTimeString()}] 🚀 Execution command: ${detected?.startCommand || 'npm run dev'} (Port ${detected?.defaultPort || 3000})`,
+      `[${new Date().toLocaleTimeString()}] 🌐 Loading live preview: ${url}`,
+      ...prev
     ]);
-    showToast(`Launching live runner: ${repo.name}`);
+
+    if (firebaseUser) {
+      recordProjectRun(firebaseUser.uid, {
+        repoFullName: repo.full_name,
+        runnerType: engine,
+        tunnelUrl: url,
+        viewport: viewportMode,
+      }).catch(console.error);
+    }
+
+    showToast(`Recognized as ${detected?.detectedType || 'Web App'}! Running live...`);
   };
 
   const changeEngine = (engine: 'stackblitz' | 'codesandbox' | 'direct' | 'homepage' | 'zrok') => {
@@ -418,8 +560,31 @@ export default function App() {
     if (activeHubTab === 'starred') return starredRepos;
     if (activeHubTab === 'orgs') return orgRepos;
     if (activeHubTab === 'search') return publicSearchResults;
+    if (activeHubTab === 'bookmarks') {
+      return bookmarks.map((b, idx) => ({
+        id: idx + 990000,
+        name: b.repoName,
+        full_name: b.repoFullName,
+        description: b.description || '',
+        html_url: b.htmlUrl,
+        language: b.language,
+        stargazers_count: b.stars || 0,
+        forks_count: 0,
+        private: false,
+        topics: [],
+        updated_at: b.createdAt,
+        default_branch: 'main',
+        clone_url: '',
+        fork: false,
+        open_issues_count: 0,
+        owner: {
+          login: b.owner,
+          avatar_url: `https://github.com/${b.owner}.png`
+        }
+      } as Repository));
+    }
     return repos;
-  }, [activeHubTab, repos, starredRepos, orgRepos, publicSearchResults]);
+  }, [activeHubTab, repos, starredRepos, orgRepos, publicSearchResults, bookmarks]);
 
   const languages = useMemo(() => {
     const set = new Set<string>();
@@ -544,9 +709,46 @@ export default function App() {
               </button>
             </div>
 
+            {/* Firebase Auth Status / Google Login */}
+            {firebaseUser ? (
+              <div className="flex items-center gap-2 bg-slate-900 border border-emerald-500/40 rounded-full py-1 pl-1.5 pr-2.5 shadow-sm">
+                <img 
+                  src={firebaseUser.photoURL || `https://api.dicebear.com/7.x/identicon/svg?seed=${firebaseUser.uid}`} 
+                  alt={firebaseUser.displayName || 'Firebase User'} 
+                  className="w-6 h-6 rounded-full border border-emerald-500/50" 
+                />
+                <div className="flex flex-col text-left">
+                  <span className="text-xs font-semibold text-slate-100 hidden sm:inline leading-none">
+                    {firebaseUser.displayName?.split(' ')[0] || 'User'}
+                  </span>
+                  <span className="text-[9px] text-emerald-400 font-medium leading-none mt-0.5 flex items-center gap-1">
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
+                    Firebase Cloud
+                  </span>
+                </div>
+                <button 
+                  onClick={handleGoogleSignOut} 
+                  title="Sign out of Firebase"
+                  className="text-slate-400 hover:text-red-400 transition-colors p-1 ml-0.5"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            ) : (
+              <button 
+                onClick={handleGoogleSignIn}
+                disabled={authLoading}
+                className="bg-amber-600/20 hover:bg-amber-600/30 text-amber-300 border border-amber-500/40 font-medium px-3 py-1.5 rounded-xl text-xs transition-all shadow flex items-center gap-1.5"
+                title="Sign in with Google to sync bookmarks and runner execution history to Firebase"
+              >
+                <LogIn className="w-3.5 h-3.5" />
+                <span className="hidden xs:inline">Google Sign In</span>
+              </button>
+            )}
+
             {user ? (
               <div className="flex items-center gap-2 bg-slate-800/80 border border-slate-700/60 rounded-full py-1 pl-1.5 pr-3">
-                <img src={user.avatar_url} alt={user.name} className="w-6 h-6 rounded-full border border-slate-600" />
+                <img src={user.avatar_url || `https://github.com/${user.login}.png`} alt={user.name} className="w-6 h-6 rounded-full border border-slate-600" />
                 <span className="text-xs font-semibold text-slate-200 hidden md:inline">@{user.login}</span>
                 <button 
                   onClick={() => handleSaveToken("")} 
@@ -693,6 +895,12 @@ export default function App() {
                 >
                   <Search className="w-4 h-4" /> Global Search
                 </button>
+                <button
+                  onClick={() => setActiveHubTab('bookmarks')}
+                  className={`px-3 sm:px-4 py-2 rounded-xl text-xs font-semibold transition-all flex items-center gap-2 ${activeHubTab === 'bookmarks' ? 'bg-emerald-600 text-white shadow-lg shadow-emerald-600/30' : 'bg-slate-900 text-slate-400 hover:text-slate-200 border border-slate-800'}`}
+                >
+                  <Bookmark className="w-4 h-4" /> Cloud Bookmarks ({bookmarks.length})
+                </button>
               </div>
 
               {activeHubTab === 'orgs' && orgs.length > 0 && (
@@ -708,7 +916,7 @@ export default function App() {
                         }}
                         className={`flex items-center gap-2 px-3 py-1.5 rounded-xl text-xs font-medium border transition-all ${selectedOrg === org.login ? 'bg-purple-950/60 border-purple-500 text-purple-300' : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200'}`}
                       >
-                        <img src={org.avatar_url} alt={org.login} className="w-4 h-4 rounded-full" />
+                        <img src={org.avatar_url || `https://github.com/${org.login}.png`} alt={org.login} className="w-4 h-4 rounded-full" />
                         {org.login}
                       </button>
                     ))}
@@ -834,9 +1042,26 @@ export default function App() {
                                 {repo.name}
                               </h4>
                             </div>
-                            <span className="text-[10px] font-medium px-2.5 py-1 rounded-full bg-slate-800 text-slate-300 border border-slate-700 shrink-0">
-                              {repo.private ? 'Private' : 'Public'}
-                            </span>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <button 
+                                onClick={(e) => handleToggleBookmark(repo, e)}
+                                title={bookmarks.some(b => b.repoFullName === repo.full_name) ? "Remove from Cloud Bookmarks" : "Save to Cloud Bookmarks"}
+                                className={`p-1 rounded-lg border transition-all ${
+                                  bookmarks.some(b => b.repoFullName === repo.full_name)
+                                    ? 'bg-amber-500/20 border-amber-500/50 text-amber-300' 
+                                    : 'bg-slate-800/80 border-slate-700 text-slate-400 hover:text-amber-300'
+                                }`}
+                              >
+                                {bookmarks.some(b => b.repoFullName === repo.full_name) ? (
+                                  <BookmarkCheck className="w-3.5 h-3.5" />
+                                ) : (
+                                  <Bookmark className="w-3.5 h-3.5" />
+                                )}
+                              </button>
+                              <span className="text-[10px] font-medium px-2.5 py-1 rounded-full bg-slate-800 text-slate-300 border border-slate-700 shrink-0">
+                                {repo.private ? 'Private' : 'Public'}
+                              </span>
+                            </div>
                           </div>
 
                           <p className="text-xs text-slate-400 line-clamp-2 leading-relaxed">
@@ -980,6 +1205,7 @@ export default function App() {
                           <button onClick={() => setActiveHubTab('owned')} className={`px-3 py-1.5 rounded-xl text-xs font-semibold ${activeHubTab === 'owned' ? 'bg-indigo-600 text-white' : 'bg-slate-950 text-slate-400 border border-slate-800'}`}>My Repos ({repos.length})</button>
                           <button onClick={() => setActiveHubTab('starred')} className={`px-3 py-1.5 rounded-xl text-xs font-semibold ${activeHubTab === 'starred' ? 'bg-amber-600 text-white' : 'bg-slate-950 text-slate-400 border border-slate-800'}`}>Starred ({starredRepos.length})</button>
                           <button onClick={() => setActiveHubTab('orgs')} className={`px-3 py-1.5 rounded-xl text-xs font-semibold ${activeHubTab === 'orgs' ? 'bg-purple-600 text-white' : 'bg-slate-950 text-slate-400 border border-slate-800'}`}>Orgs ({orgs.length})</button>
+                          <button onClick={() => setActiveHubTab('bookmarks')} className={`px-3 py-1.5 rounded-xl text-xs font-semibold ${activeHubTab === 'bookmarks' ? 'bg-emerald-600 text-white' : 'bg-slate-950 text-slate-400 border border-slate-800'}`}>Bookmarks ({bookmarks.length})</button>
                         </div>
                         <span className="text-xs text-indigo-400 font-medium">Sorted A-Z</span>
                       </div>
@@ -993,7 +1219,24 @@ export default function App() {
                             <div className="cursor-pointer" onClick={() => setSelectedRepo(repo)}>
                               <div className="flex items-center justify-between">
                                 <span className="font-bold text-sm text-slate-100 truncate">{repo.name}</span>
-                                <span className="text-[10px] bg-indigo-600/20 text-indigo-300 px-2 py-0.5 rounded shrink-0 font-medium">Preview</span>
+                                <div className="flex items-center gap-1.5">
+                                  <button 
+                                    onClick={(e) => handleToggleBookmark(repo, e)}
+                                    title={bookmarks.some(b => b.repoFullName === repo.full_name) ? "Remove from bookmarks" : "Save bookmark"}
+                                    className={`p-1 rounded border transition-all ${
+                                      bookmarks.some(b => b.repoFullName === repo.full_name)
+                                        ? 'bg-amber-500/20 border-amber-500/50 text-amber-300' 
+                                        : 'bg-slate-800 border-slate-700 text-slate-400 hover:text-amber-300'
+                                    }`}
+                                  >
+                                    {bookmarks.some(b => b.repoFullName === repo.full_name) ? (
+                                      <BookmarkCheck className="w-3 h-3" />
+                                    ) : (
+                                      <Bookmark className="w-3 h-3" />
+                                    )}
+                                  </button>
+                                  <span className="text-[10px] bg-indigo-600/20 text-indigo-300 px-2 py-0.5 rounded shrink-0 font-medium">Preview</span>
+                                </div>
                               </div>
                               <p className="text-xs text-slate-400 line-clamp-1 mt-1">{repo.description || 'No description'}</p>
                             </div>
@@ -1265,6 +1508,14 @@ export default function App() {
                 >
                   Console
                 </button>
+                <button 
+                  onClick={() => setRunningTab('history')} 
+                  className={`px-2.5 py-1 rounded-md text-xs font-medium transition-all flex items-center gap-1 ${runningTab === 'history' ? 'bg-emerald-600 text-white' : 'text-slate-400 hover:text-white'}`}
+                  title="Persistent Execution History stored in Firestore"
+                >
+                  <History className="w-3 h-3" />
+                  <span>History ({runHistory.length})</span>
+                </button>
               </div>
 
               <button 
@@ -1381,7 +1632,7 @@ export default function App() {
                 {/* Active Live Working Iframe */}
                 <iframe
                   key={iframeKey}
-                  src={activeTunnelUrl}
+                  src={activeTunnelUrl || undefined}
                   title={`Live App - ${runningRepo.name}`}
                   className="w-full h-full border-0 bg-slate-950"
                   allow="accelerometer; camera; encrypted-media; geolocation; gyroscope; hid; microphone; midi; payment; usb; vr; xr-spatial-tracking"
@@ -1415,6 +1666,81 @@ export default function App() {
                     autoFocus
                   />
                 </div>
+              </div>
+            )}
+
+            {runningTab === 'history' && (
+              <div className="text-xs text-slate-200 p-4 bg-slate-900 rounded-xl border border-slate-800 h-full w-full overflow-y-auto space-y-3">
+                <div className="flex items-center justify-between pb-2 border-b border-slate-800">
+                  <div className="font-semibold text-slate-300 flex items-center gap-2">
+                    <History className="w-4 h-4 text-emerald-400" />
+                    <span>Firestore Execution History ({runHistory.length})</span>
+                  </div>
+                  <span className="text-[11px] text-slate-500">Synced across devices</span>
+                </div>
+
+                {runHistory.length === 0 ? (
+                  <div className="text-center py-12 text-slate-500">
+                    <History className="w-8 h-8 mx-auto mb-2 opacity-50" />
+                    <p>No past executions recorded yet in Firestore.</p>
+                    <p className="text-[11px] text-slate-600 mt-1">Runs are saved automatically whenever you launch a project.</p>
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    {runHistory.map((run) => (
+                      <div 
+                        key={run.id}
+                        className="bg-slate-950/80 border border-slate-800/80 hover:border-emerald-500/40 rounded-xl p-3 flex items-center justify-between flex-wrap gap-2 transition-all"
+                      >
+                        <div className="space-y-1 min-w-0">
+                          <div className="flex items-center gap-2">
+                            <span className="font-bold text-slate-200 truncate">{run.repoFullName}</span>
+                            <span className="text-[10px] bg-indigo-950/80 text-indigo-300 border border-indigo-800 px-2 py-0.5 rounded-full font-medium">
+                              {run.runnerType.toUpperCase()}
+                            </span>
+                            <span className="text-[10px] text-slate-500">
+                              {run.viewport}
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-slate-400 font-mono">
+                            {new Date(run.createdAt).toLocaleString()}
+                          </div>
+                        </div>
+
+                        <button
+                          onClick={() => {
+                            const found = repos.find(r => r.full_name === run.repoFullName) || 
+                              starredRepos.find(r => r.full_name === run.repoFullName) || 
+                              publicSearchResults.find(r => r.full_name === run.repoFullName) ||
+                              ({
+                                id: 9999,
+                                name: run.repoFullName.split('/')[1] || run.repoFullName,
+                                full_name: run.repoFullName,
+                                description: '',
+                                html_url: `https://github.com/${run.repoFullName}`,
+                                language: 'Web',
+                                stargazers_count: 0,
+                                forks_count: 0,
+                                private: false,
+                                topics: [],
+                                updated_at: run.createdAt,
+                                default_branch: 'main',
+                                clone_url: '',
+                                fork: false,
+                                open_issues_count: 0,
+                                owner: { login: run.repoFullName.split('/')[0] || 'repo', avatar_url: '' }
+                              } as Repository);
+                            startRunningProject(found);
+                            setRunningTab('preview');
+                          }}
+                          className="bg-emerald-600/20 hover:bg-emerald-600 text-emerald-300 hover:text-white border border-emerald-500/30 px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all shadow-sm"
+                        >
+                          <Play className="w-3 h-3 fill-current" /> Re-run
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             )}
           </div>

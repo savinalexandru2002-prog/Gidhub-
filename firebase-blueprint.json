@@ -1,0 +1,154 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "User profile information",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID",
+          "maxLength": 128
+        },
+        "email": {
+          "type": "string",
+          "description": "User email address",
+          "maxLength": 256
+        },
+        "displayName": {
+          "type": "string",
+          "description": "User display name",
+          "maxLength": 100
+        },
+        "photoURL": {
+          "type": "string",
+          "description": "Profile avatar URL",
+          "maxLength": 1024
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "Account registration timestamp"
+        }
+      },
+      "required": ["userId", "email"]
+    },
+    "ProjectBookmark": {
+      "title": "ProjectBookmark",
+      "description": "A saved/bookmarked GitHub repository",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Bookmark ID",
+          "maxLength": 128
+        },
+        "userId": {
+          "type": "string",
+          "description": "Owner user UID",
+          "maxLength": 128
+        },
+        "repoFullName": {
+          "type": "string",
+          "description": "GitHub full repository name (owner/repo)",
+          "maxLength": 200
+        },
+        "repoName": {
+          "type": "string",
+          "description": "Repository short name",
+          "maxLength": 100
+        },
+        "owner": {
+          "type": "string",
+          "description": "Repository owner",
+          "maxLength": 100
+        },
+        "description": {
+          "type": "string",
+          "description": "Project description",
+          "maxLength": 1000
+        },
+        "language": {
+          "type": "string",
+          "description": "Primary programming language",
+          "maxLength": 50
+        },
+        "stars": {
+          "type": "number",
+          "description": "Repository star count"
+        },
+        "htmlUrl": {
+          "type": "string",
+          "description": "GitHub web URL",
+          "maxLength": 1024
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "Bookmark creation timestamp"
+        }
+      },
+      "required": ["id", "userId", "repoFullName", "repoName", "owner"]
+    },
+    "ProjectRunHistory": {
+      "title": "ProjectRunHistory",
+      "description": "Log of executed projects in the runner",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Run entry ID",
+          "maxLength": 128
+        },
+        "userId": {
+          "type": "string",
+          "description": "UID of the user who launched the project",
+          "maxLength": 128
+        },
+        "repoFullName": {
+          "type": "string",
+          "description": "Repository full name",
+          "maxLength": 200
+        },
+        "runnerType": {
+          "type": "string",
+          "description": "Execution environment (stackblitz, codesandbox, html, tunnel)",
+          "maxLength": 50
+        },
+        "tunnelUrl": {
+          "type": "string",
+          "description": "Custom tunnel URL if used",
+          "maxLength": 1024
+        },
+        "viewport": {
+          "type": "string",
+          "description": "Selected viewport device",
+          "maxLength": 30
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "Timestamp when execution was started"
+        }
+      },
+      "required": ["id", "userId", "repoFullName", "runnerType"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": {
+        "$ref": "#/entities/UserProfile"
+      },
+      "description": "Private user account profile"
+    },
+    "/users/{userId}/bookmarks/{bookmarkId}": {
+      "schema": {
+        "$ref": "#/entities/ProjectBookmark"
+      },
+      "description": "Repositories bookmarked by the user"
+    },
+    "/users/{userId}/runs/{runId}": {
+      "schema": {
+        "$ref": "#/entities/ProjectRunHistory"
+      },
+      "description": "Execution history records for the user"
+    }
+  }
+}

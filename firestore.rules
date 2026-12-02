@@ -1,0 +1,99 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 1. Default-deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    // User Profile Validation
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['userId', 'email']) &&
+        data.keys().hasOnly(['userId', 'email', 'displayName', 'photoURL', 'createdAt']) &&
+        data.userId == userId &&
+        data.userId == request.auth.uid &&
+        data.email is string && data.email.size() <= 256 &&
+        (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 100)) &&
+        (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 1024)) &&
+        (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 60));
+    }
+
+    // Bookmark Validation
+    function isValidBookmark(data, userId) {
+      return data.keys().hasAll(['id', 'userId', 'repoFullName', 'repoName', 'owner']) &&
+        data.keys().hasOnly(['id', 'userId', 'repoFullName', 'repoName', 'owner', 'description', 'language', 'stars', 'htmlUrl', 'createdAt']) &&
+        data.userId == userId &&
+        data.userId == request.auth.uid &&
+        data.id is string && isValidId(data.id) &&
+        data.repoFullName is string && data.repoFullName.size() <= 200 &&
+        data.repoName is string && data.repoName.size() <= 100 &&
+        data.owner is string && data.owner.size() <= 100 &&
+        (!('description' in data) || (data.description is string && data.description.size() <= 1000)) &&
+        (!('language' in data) || (data.language is string && data.language.size() <= 50)) &&
+        (!('stars' in data) || (data.stars is number)) &&
+        (!('htmlUrl' in data) || (data.htmlUrl is string && data.htmlUrl.size() <= 1024)) &&
+        (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 60));
+    }
+
+    // Run History Validation
+    function isValidRunHistory(data, userId) {
+      return data.keys().hasAll(['id', 'userId', 'repoFullName', 'runnerType']) &&
+        data.keys().hasOnly(['id', 'userId', 'repoFullName', 'runnerType', 'tunnelUrl', 'viewport', 'createdAt']) &&
+        data.userId == userId &&
+        data.userId == request.auth.uid &&
+        data.id is string && isValidId(data.id) &&
+        data.repoFullName is string && data.repoFullName.size() <= 200 &&
+        data.runnerType is string && data.runnerType.size() <= 50 &&
+        (!('tunnelUrl' in data) || (data.tunnelUrl is string && data.tunnelUrl.size() <= 1024)) &&
+        (!('viewport' in data) || (data.viewport is string && data.viewport.size() <= 30)) &&
+        (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 60));
+    }
+
+    match /users/{userId} {
+      allow get: if isOwner(userId);
+      allow list: if false; // PII protection: never list user documents
+      allow create: if isOwner(userId) && isValidId(userId) && isValidUserProfile(incoming(), userId);
+      allow update: if isOwner(userId) && isValidId(userId) && isValidUserProfile(incoming(), userId) &&
+        incoming().userId == existing().userId;
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      match /bookmarks/{bookmarkId} {
+        allow get: if isOwner(userId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(bookmarkId) && bookmarkId == incoming().id && isValidBookmark(incoming(), userId);
+        allow update: if isOwner(userId) && isValidId(bookmarkId) && isValidBookmark(incoming(), userId) &&
+          incoming().id == existing().id && incoming().userId == existing().userId;
+        allow delete: if isOwner(userId) && isValidId(bookmarkId);
+      }
+
+      match /runs/{runId} {
+        allow get: if isOwner(userId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(runId) && runId == incoming().id && isValidRunHistory(incoming(), userId);
+        allow update: if isOwner(userId) && isValidId(runId) && isValidRunHistory(incoming(), userId) &&
+          incoming().id == existing().id && incoming().userId == existing().userId;
+        allow delete: if isOwner(userId) && isValidId(runId);
+      }
+    }
+  }
+}
