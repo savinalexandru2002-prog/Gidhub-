@@ -77,6 +77,48 @@ async function startServer() {
     }
   });
 
+  // Live Repo Raw HTML / Asset Preview Endpoint
+  app.get("/api/live-preview/:owner/:repo", async (req, res) => {
+    const { owner, repo } = req.params;
+    const githubToken = req.headers["authorization"] || req.headers["x-github-token"];
+    const headers: Record<string, string> = {
+      "User-Agent": "GitHub-Project-Hub-App",
+      "Accept": "application/vnd.github.v3.raw"
+    };
+    if (githubToken && typeof githubToken === 'string') {
+      headers["Authorization"] = githubToken.startsWith("Bearer ") || githubToken.startsWith("token ") 
+        ? githubToken 
+        : `Bearer ${githubToken}`;
+    }
+
+    try {
+      // Try root index.html first
+      let rawRes = await fetch(`https://api.github.com/repos/${owner}/${repo}/contents/index.html`, { headers });
+      if (!rawRes.ok) {
+        // Try public/index.html
+        rawRes = await fetch(`https://api.github.com/repos/${owner}/${repo}/contents/public/index.html`, { headers });
+      }
+      if (!rawRes.ok) {
+        // Try dist/index.html
+        rawRes = await fetch(`https://api.github.com/repos/${owner}/${repo}/contents/dist/index.html`, { headers });
+      }
+
+      if (rawRes.ok) {
+        let html = await rawRes.text();
+        // Inject base tag so relative assets try to resolve or show gracefully
+        if (!html.includes("<base ")) {
+          html = html.replace("<head>", `<head><base href="https://raw.githubusercontent.com/${owner}/${repo}/HEAD/">`);
+        }
+        res.setHeader("Content-Type", "text/html; charset=utf-8");
+        return res.send(html);
+      }
+
+      return res.status(404).json({ error: "No index.html found in root, public/, or dist/ directory." });
+    } catch (err: any) {
+      return res.status(500).json({ error: err.message || "Failed to load repo files" });
+    }
+  });
+
   // AI Insights Endpoint
   app.post("/api/ai/analyze-repo", async (req, res) => {
     try {

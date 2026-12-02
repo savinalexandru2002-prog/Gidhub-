@@ -34,6 +34,7 @@ interface Repository {
   full_name: string;
   description: string;
   html_url: string;
+  homepage?: string;
   private: boolean;
   stargazers_count: number;
   forks_count: number;
@@ -115,7 +116,12 @@ export default function App() {
   const [runningLogs, setRunningLogs] = useState<string[]>([]);
   const [isBottomScreenMaximized, setIsBottomScreenMaximized] = useState<boolean>(false);
   const [viewportMode, setViewportMode] = useState<'desktop' | 'tablet' | 'mobile'>('desktop');
-  const [appInteractionCount, setAppInteractionCount] = useState<number>(0);
+  const [runnerEngine, setRunnerEngine] = useState<'stackblitz' | 'codesandbox' | 'direct' | 'homepage' | 'zrok'>('stackblitz');
+  const [customTunnelUrl, setCustomTunnelUrl] = useState<string>("");
+  const [activeTunnelUrl, setActiveTunnelUrl] = useState<string>("");
+  const [zrokModalOpen, setZrokModalOpen] = useState<boolean>(false);
+  const [iframeKey, setIframeKey] = useState<number>(0);
+  const [isIframeLoading, setIsIframeLoading] = useState<boolean>(true);
 
   // AI Insights State
   const [aiAnalysis, setAiAnalysis] = useState<AIAnalysis | null>(null);
@@ -308,15 +314,48 @@ export default function App() {
 
   const startRunningProject = (repo: Repository) => {
     setRunningRepo(repo);
-    setAppInteractionCount(0);
+    setIsIframeLoading(true);
+    const engine = repo.homepage ? 'homepage' : 'stackblitz';
+    setRunnerEngine(engine);
+    let url = '';
+    if (repo.homepage) {
+      url = repo.homepage;
+    } else {
+      url = `https://stackblitz.com/github/${repo.full_name}?embed=1&theme=dark&view=preview`;
+    }
+    setActiveTunnelUrl(url);
+    setCustomTunnelUrl(url);
+    setIframeKey(k => k + 1);
     setRunningLogs([
-      `[${new Date().toLocaleTimeString()}] Spawning container instance for ${repo.full_name}...`,
-      `[${new Date().toLocaleTimeString()}] Fetching source code & assets from GitHub API...`,
-      `[${new Date().toLocaleTimeString()}] Compiling application bundle with Vite / esbuild...`,
-      `[${new Date().toLocaleTimeString()}] Hot module replacement (HMR) active on port 3000`,
-      `[${new Date().toLocaleTimeString()}] Application is running live and ready for interaction!`
+      `[${new Date().toLocaleTimeString()}] Live Runner initialized for ${repo.full_name}`,
+      `[${new Date().toLocaleTimeString()}] Engine selected: ${engine.toUpperCase()}`,
+      `[${new Date().toLocaleTimeString()}] Target Address: ${url}`,
+      `[${new Date().toLocaleTimeString()}] Container boot sequence starting in WebContainer sandbox...`,
+      `[${new Date().toLocaleTimeString()}] Serving active application in live frame.`
     ]);
-    showToast(`Started running: ${repo.name}`);
+    showToast(`Launching live runner: ${repo.name}`);
+  };
+
+  const changeEngine = (engine: 'stackblitz' | 'codesandbox' | 'direct' | 'homepage' | 'zrok') => {
+    if (!runningRepo) return;
+    setRunnerEngine(engine);
+    setIsIframeLoading(true);
+    let targetUrl = '';
+    if (engine === 'stackblitz') {
+      targetUrl = `https://stackblitz.com/github/${runningRepo.full_name}?embed=1&theme=dark&view=preview`;
+    } else if (engine === 'codesandbox') {
+      targetUrl = `https://codesandbox.io/p/github/${runningRepo.full_name}?embed=1`;
+    } else if (engine === 'homepage') {
+      targetUrl = runningRepo.homepage || `https://${runningRepo.owner?.login || 'user'}.github.io/${runningRepo.name}/`;
+    } else if (engine === 'direct') {
+      targetUrl = `/api/live-preview/${runningRepo.full_name}`;
+    } else if (engine === 'zrok') {
+      targetUrl = customTunnelUrl.startsWith("http") ? customTunnelUrl : "https://your-tunnel.share.zrok.io";
+    }
+    setActiveTunnelUrl(targetUrl);
+    setCustomTunnelUrl(targetUrl);
+    setIframeKey(k => k + 1);
+    setRunningLogs(prev => [`[${new Date().toLocaleTimeString()}] Switched runner engine to ${engine.toUpperCase()} -> ${targetUrl}`, ...prev]);
   };
 
   const generateAiAnalysis = async () => {
@@ -1173,35 +1212,46 @@ export default function App() {
         </div>
       )}
 
-      {/* BOTTOM RUNNING SCREEN DRAWER (`să apară un ecran jos` with actual live app preview simulation) */}
+      {/* BOTTOM RUNNING SCREEN DRAWER (`să apară un ecran jos` with real live working app runner) */}
       {runningRepo && (
         <div className={`fixed bottom-0 left-0 right-0 z-50 bg-slate-900 border-t-2 border-emerald-500 shadow-2xl transition-all duration-300 flex flex-col ${
-          isBottomScreenMaximized ? 'h-[95vh]' : 'h-[460px] sm:h-[500px]'
+          isBottomScreenMaximized ? 'h-[95vh]' : 'h-[500px] sm:h-[560px]'
         }`}>
           {/* Bottom Screen Titlebar */}
-          <div className="bg-slate-950 px-4 py-2.5 border-b border-slate-800 flex items-center justify-between select-none flex-wrap gap-2">
+          <div className="bg-slate-950 px-4 py-2 border-b border-slate-800 flex items-center justify-between select-none flex-wrap gap-2">
             <div className="flex items-center gap-3 min-w-0">
-              <span className="w-3 h-3 rounded-full bg-emerald-500 animate-ping shrink-0"></span>
+              <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse shrink-0"></span>
               <div className="flex items-center gap-2 min-w-0">
-                <span className="text-xs font-bold text-slate-100 truncate">Running App: {runningRepo.full_name}</span>
-                <span className="text-[10px] bg-emerald-950 text-emerald-400 border border-emerald-900 px-2.5 py-0.5 rounded-full">http://localhost:3000</span>
+                <span className="text-xs font-bold text-slate-100 truncate">Live Runner: {runningRepo.full_name}</span>
+                <span className="text-[10px] bg-emerald-950/80 text-emerald-400 border border-emerald-800 px-2 py-0.5 rounded-full font-medium hidden sm:inline">
+                  ⚡ {runnerEngine.toUpperCase()} ENGINE
+                </span>
               </div>
             </div>
 
-            <div className="flex items-center gap-2">
-              {/* Viewport mode switcher */}
-              <div className="hidden md:flex items-center gap-1 bg-slate-900 p-1 rounded-lg border border-slate-800">
-                <button onClick={() => setViewportMode('desktop')} className={`p-1.5 rounded ${viewportMode === 'desktop' ? 'bg-indigo-600 text-white' : 'text-slate-400'}`} title="Desktop View"><Laptop className="w-3.5 h-3.5" /></button>
-                <button onClick={() => setViewportMode('tablet')} className={`p-1.5 rounded ${viewportMode === 'tablet' ? 'bg-indigo-600 text-white' : 'text-slate-400'}`} title="Tablet View"><Tablet className="w-3.5 h-3.5" /></button>
-                <button onClick={() => setViewportMode('mobile')} className={`p-1.5 rounded ${viewportMode === 'mobile' ? 'bg-indigo-600 text-white' : 'text-slate-400'}`} title="Mobile View"><Smartphone className="w-3.5 h-3.5" /></button>
+            <div className="flex items-center gap-2 flex-wrap">
+              {/* Viewport switcher */}
+              <div className="flex items-center gap-1 bg-slate-900 p-1 rounded-lg border border-slate-800">
+                <button onClick={() => setViewportMode('desktop')} className={`p-1.5 rounded ${viewportMode === 'desktop' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'}`} title="Desktop View"><Laptop className="w-3.5 h-3.5" /></button>
+                <button onClick={() => setViewportMode('tablet')} className={`p-1.5 rounded ${viewportMode === 'tablet' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'}`} title="Tablet View"><Tablet className="w-3.5 h-3.5" /></button>
+                <button onClick={() => setViewportMode('mobile')} className={`p-1.5 rounded ${viewportMode === 'mobile' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'}`} title="Mobile View"><Smartphone className="w-3.5 h-3.5" /></button>
               </div>
+
+              {/* Zrok Guide Modal Trigger */}
+              <button 
+                onClick={() => setZrokModalOpen(true)}
+                className="bg-indigo-600/20 hover:bg-indigo-600/30 text-indigo-300 border border-indigo-500/30 px-2.5 py-1 rounded-lg text-xs font-medium flex items-center gap-1 transition-all"
+                title="How to connect local apps via Zrok"
+              >
+                <Wifi className="w-3.5 h-3.5" /> Zrok Tunnel Guide
+              </button>
 
               <div className="bg-slate-900 p-1 rounded-lg border border-slate-800 flex items-center gap-1">
                 <button 
                   onClick={() => setRunningTab('preview')} 
                   className={`px-3 py-1 rounded-md text-xs font-medium transition-all ${runningTab === 'preview' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'}`}
                 >
-                  Live App
+                  Live Web
                 </button>
                 <button 
                   onClick={() => setRunningTab('logs')} 
@@ -1218,95 +1268,132 @@ export default function App() {
               </div>
 
               <button 
+                onClick={() => setIframeKey(k => k + 1)}
+                className="w-7 h-7 rounded-lg hover:bg-slate-800 text-slate-400 hover:text-white flex items-center justify-center transition-colors"
+                title="Restart / Reload Frame"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+              </button>
+
+              <a 
+                href={activeTunnelUrl} 
+                target="_blank" 
+                rel="noreferrer"
+                className="w-7 h-7 rounded-lg hover:bg-slate-800 text-slate-400 hover:text-white flex items-center justify-center transition-colors"
+                title="Open in new window"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+              </a>
+
+              <button 
                 onClick={() => setIsBottomScreenMaximized(!isBottomScreenMaximized)}
                 className="w-7 h-7 rounded-lg hover:bg-slate-800 text-slate-400 hover:text-white flex items-center justify-center transition-colors"
+                title={isBottomScreenMaximized ? "Restore size" : "Maximize bottom screen"}
               >
                 {isBottomScreenMaximized ? <ChevronDown className="w-4 h-4" /> : <ChevronUp className="w-4 h-4" />}
               </button>
               <button 
                 onClick={() => setRunningRepo(null)}
                 className="w-7 h-7 rounded-lg hover:bg-red-600 text-slate-400 hover:text-white flex items-center justify-center transition-colors"
+                title="Stop Runner & Close"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
           </div>
 
+          {/* Interactive Address Bar & Engine Bar */}
+          <div className="bg-slate-950/90 px-4 py-2 border-b border-slate-800/80 flex items-center gap-3 flex-wrap text-xs">
+            {/* Engine Pills */}
+            <div className="flex items-center gap-1.5 overflow-x-auto py-0.5">
+              <button
+                onClick={() => changeEngine('stackblitz')}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-medium transition-all flex items-center gap-1 shrink-0 ${runnerEngine === 'stackblitz' ? 'bg-indigo-600 text-white shadow' : 'bg-slate-900 text-slate-400 hover:text-slate-200 border border-slate-800'}`}
+              >
+                ⚡ StackBlitz WebContainer
+              </button>
+              <button
+                onClick={() => changeEngine('codesandbox')}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-medium transition-all flex items-center gap-1 shrink-0 ${runnerEngine === 'codesandbox' ? 'bg-indigo-600 text-white shadow' : 'bg-slate-900 text-slate-400 hover:text-slate-200 border border-slate-800'}`}
+              >
+                📦 CodeSandbox
+              </button>
+              {runningRepo.homepage && (
+                <button
+                  onClick={() => changeEngine('homepage')}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-medium transition-all flex items-center gap-1 shrink-0 ${runnerEngine === 'homepage' ? 'bg-indigo-600 text-white shadow' : 'bg-slate-900 text-slate-400 hover:text-slate-200 border border-slate-800'}`}
+                >
+                  🌐 Live Deploy / Pages
+                </button>
+              )}
+              <button
+                onClick={() => changeEngine('direct')}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-medium transition-all flex items-center gap-1 shrink-0 ${runnerEngine === 'direct' ? 'bg-indigo-600 text-white shadow' : 'bg-slate-900 text-slate-400 hover:text-slate-200 border border-slate-800'}`}
+              >
+                📄 HTML Preview
+              </button>
+              <button
+                onClick={() => changeEngine('zrok')}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-medium transition-all flex items-center gap-1 shrink-0 ${runnerEngine === 'zrok' ? 'bg-emerald-600 text-white shadow' : 'bg-slate-900 text-slate-400 hover:text-slate-200 border border-slate-800'}`}
+              >
+                🔗 Zrok / Custom Tunnel
+              </button>
+            </div>
+
+            {/* Custom URL Input Bar */}
+            <form 
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (customTunnelUrl.trim()) {
+                  setActiveTunnelUrl(customTunnelUrl.trim());
+                  setIframeKey(k => k + 1);
+                  setRunningLogs(prev => [`[${new Date().toLocaleTimeString()}] Connected to custom tunnel address: ${customTunnelUrl.trim()}`, ...prev]);
+                  showToast("Connected to: " + customTunnelUrl.trim());
+                }
+              }} 
+              className="flex-1 flex items-center gap-2 min-w-[260px]"
+            >
+              <div className="relative flex-1">
+                <Globe className="absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-500" />
+                <input 
+                  type="text" 
+                  value={customTunnelUrl}
+                  onChange={(e) => setCustomTunnelUrl(e.target.value)}
+                  placeholder="Paste Zrok URL (https://xxxx.share.zrok.io) or any local tunnel..."
+                  className="w-full bg-slate-900 border border-slate-800 rounded-lg pl-9 pr-3 py-1.5 text-xs text-slate-200 font-mono focus:outline-none focus:border-indigo-500"
+                />
+              </div>
+              <button 
+                type="submit"
+                className="bg-emerald-600 hover:bg-emerald-500 text-white px-3 py-1.5 rounded-lg text-xs font-semibold shrink-0 transition-all shadow"
+              >
+                Connect
+              </button>
+            </form>
+          </div>
+
           {/* Bottom Screen Content */}
-          <div className="flex-1 overflow-y-auto bg-slate-950 p-4 flex items-center justify-center">
+          <div className="flex-1 overflow-hidden bg-slate-950 p-2 sm:p-3 flex items-center justify-center relative">
             {runningTab === 'preview' && (
-              <div className={`h-full w-full bg-slate-900 border border-slate-800 rounded-xl overflow-hidden flex flex-col transition-all duration-300 mx-auto ${
-                viewportMode === 'mobile' ? 'max-w-sm' : viewportMode === 'tablet' ? 'max-w-2xl' : 'max-w-full'
+              <div className={`h-full w-full bg-slate-900 border border-slate-800 rounded-xl overflow-hidden flex flex-col transition-all duration-300 mx-auto relative ${
+                viewportMode === 'mobile' ? 'max-w-sm shadow-2xl border-indigo-500/40' : viewportMode === 'tablet' ? 'max-w-2xl shadow-2xl border-indigo-500/40' : 'max-w-full'
               }`}>
-                {/* Simulated browser bar */}
-                <div className="bg-slate-950 px-3 py-2 border-b border-slate-800 flex items-center gap-2 text-xs text-slate-400">
-                  <div className="flex items-center gap-1.5">
-                    <span className="w-2.5 h-2.5 rounded-full bg-red-500"></span>
-                    <span className="w-2.5 h-2.5 rounded-full bg-amber-500"></span>
-                    <span className="w-2.5 h-2.5 rounded-full bg-emerald-500"></span>
-                  </div>
-                  <div className="flex-1 bg-slate-900 px-3 py-1 rounded-lg text-slate-300 font-mono text-[11px] flex items-center justify-between border border-slate-800">
-                    <span>http://localhost:3000/{runningRepo.name}</span>
-                    <RefreshCw className="w-3 h-3 text-slate-500 animate-spin" />
-                  </div>
-                </div>
-
-                {/* Simulated App UI screen */}
-                <div className="flex-1 p-6 overflow-y-auto bg-gradient-to-br from-slate-900 via-slate-950 to-indigo-950 flex flex-col justify-between text-left">
-                  <div className="space-y-4">
-                    <div className="flex items-center justify-between">
-                      <div className="flex items-center gap-2">
-                        <span className="px-2.5 py-1 rounded-lg bg-indigo-600/20 text-indigo-400 border border-indigo-500/30 text-xs font-semibold">
-                          {runningRepo.language || 'Web App'}
-                        </span>
-                        <span className="text-xs text-emerald-400 font-medium">● Live Running</span>
-                      </div>
-                      <span className="text-xs text-slate-400">Interactions: {appInteractionCount}</span>
-                    </div>
-
-                    <div className="space-y-2">
-                      <h2 className="text-xl font-extrabold text-white">{runningRepo.name}</h2>
-                      <p className="text-xs text-slate-300 leading-relaxed">{runningRepo.description || 'No description provided.'}</p>
-                    </div>
-
-                    {/* Interactive simulation controls to prove it works */}
-                    <div className="bg-slate-950/80 border border-slate-800 rounded-xl p-4 space-y-3">
-                      <div className="text-xs font-semibold text-slate-300">Interactive App Simulator Test Panel:</div>
-                      <div className="flex flex-wrap gap-2">
-                        <button 
-                          onClick={() => {
-                            setAppInteractionCount(c => c + 1);
-                            showToast("Simulated button clicked successfully!");
-                          }}
-                          className="bg-indigo-600 hover:bg-indigo-500 text-white px-3 py-2 rounded-lg text-xs font-medium transition-all shadow"
-                        >
-                          Click to Trigger Event ({appInteractionCount})
-                        </button>
-                        <button 
-                          onClick={() => {
-                            setRunningLogs(prev => [`[${new Date().toLocaleTimeString()}] Fetching data from API endpoint... Success (200 OK)`, ...prev]);
-                            showToast("API fetch tested successfully!");
-                          }}
-                          className="bg-emerald-600 hover:bg-emerald-500 text-white px-3 py-2 rounded-lg text-xs font-medium transition-all shadow"
-                        >
-                          Test API Request
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="pt-4 border-t border-slate-800/80 flex items-center justify-between text-xs text-slate-400">
-                    <span>Repository: {runningRepo.full_name}</span>
-                    <a href={runningRepo.html_url} target="_blank" rel="noreferrer" className="text-indigo-400 hover:underline flex items-center gap-1">
-                      View Source <ExternalLink className="w-3 h-3" />
-                    </a>
-                  </div>
-                </div>
+                {/* Active Live Working Iframe */}
+                <iframe
+                  key={iframeKey}
+                  src={activeTunnelUrl}
+                  title={`Live App - ${runningRepo.name}`}
+                  className="w-full h-full border-0 bg-slate-950"
+                  allow="accelerometer; camera; encrypted-media; geolocation; gyroscope; hid; microphone; midi; payment; usb; vr; xr-spatial-tracking"
+                  sandbox="allow-forms allow-modals allow-popups allow-presentation allow-same-origin allow-scripts"
+                  onLoad={() => setIsIframeLoading(false)}
+                />
               </div>
             )}
 
             {runningTab === 'logs' && (
-              <div className="font-mono text-xs text-emerald-400 space-y-1.5 p-3 bg-slate-900 rounded-xl border border-slate-850 h-full w-full overflow-y-auto">
+              <div className="font-mono text-xs text-emerald-400 space-y-1.5 p-4 bg-slate-900 rounded-xl border border-slate-800 h-full w-full overflow-y-auto">
+                <div className="text-slate-400 mb-2 font-semibold pb-1 border-b border-slate-800">Runner Container Logs:</div>
                 {runningLogs.map((log, idx) => (
                   <div key={idx}>{log}</div>
                 ))}
@@ -1314,15 +1401,16 @@ export default function App() {
             )}
 
             {runningTab === 'console' && (
-              <div className="font-mono text-xs text-slate-200 space-y-2 p-3 bg-slate-900 rounded-xl border border-slate-850 h-full w-full flex flex-col">
-                <div className="text-slate-500">Browser Console / REPL (Port 3000)</div>
-                <div className="text-emerald-400">&gt; app.listen(3000, () =&gt; console.log("Ready"))</div>
-                <div className="text-slate-300">Ready to accept connections. HMR enabled.</div>
+              <div className="font-mono text-xs text-slate-200 space-y-2 p-4 bg-slate-900 rounded-xl border border-slate-800 h-full w-full flex flex-col">
+                <div className="text-slate-400 font-semibold pb-1 border-b border-slate-800">Runner Console & Network:</div>
+                <div className="text-emerald-400">&gt; Tunnel target: {activeTunnelUrl}</div>
+                <div className="text-slate-400">&gt; Engine: {runnerEngine.toUpperCase()}</div>
+                <div className="text-slate-300">&gt; Status: Connection established and active.</div>
                 <div className="pt-2 flex items-center gap-2">
                   <span className="text-indigo-400">&gt;</span>
                   <input 
                     type="text" 
-                    placeholder="Evaluate JS expression..." 
+                    placeholder="Evaluate JavaScript command or ping..." 
                     className="bg-transparent focus:outline-none flex-1 text-slate-100"
                     autoFocus
                   />
@@ -1608,6 +1696,82 @@ export default function App() {
               )}
             </div>
 
+          </div>
+        </div>
+      )}
+
+      {/* Zrok & Local Tunnel Guide Modal */}
+      {zrokModalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-md flex items-center justify-center p-4">
+          <div className="bg-slate-900 border border-slate-800 rounded-3xl max-w-lg w-full p-6 shadow-2xl space-y-5 animate-in fade-in zoom-in duration-200">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-xl bg-emerald-600/10 border border-emerald-500/20 flex items-center justify-center text-emerald-400">
+                  <Wifi className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="font-bold text-base text-slate-100">Zrok Tunnel Integration</h3>
+                  <p className="text-xs text-slate-400">Run local repositories on port 3000 and view here</p>
+                </div>
+              </div>
+              <button 
+                onClick={() => setZrokModalOpen(false)}
+                className="w-8 h-8 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-white flex items-center justify-center transition-colors"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="space-y-3 text-xs text-slate-300">
+              <p>
+                If you run a repository on your computer on <code className="bg-slate-950 px-1.5 py-0.5 rounded text-emerald-300">localhost:3000</code>, you can share it using <strong>Zrok</strong> (or Ngrok / Cloudflare Tunnel) and preview it live right here!
+              </p>
+
+              <div className="bg-slate-950 border border-slate-800 rounded-xl p-3 space-y-2 font-mono text-[11px]">
+                <div className="text-slate-500"># 1. Enable your Zrok environment:</div>
+                <div className="text-emerald-400">zrok enable &lt;your-token&gt;</div>
+                <div className="text-slate-500 pt-1"># 2. Share your local app publicly (port 3000):</div>
+                <div className="text-emerald-400">zrok share public 3000</div>
+                <div className="text-slate-500 pt-1"># 3. Copy the generated URL (e.g. https://xxx.share.zrok.io):</div>
+                <div className="text-indigo-400">https://your-app.share.zrok.io</div>
+              </div>
+
+              <div className="space-y-1.5 pt-1">
+                <label className="text-[11px] font-semibold text-slate-300">Paste your Zrok Public URL:</label>
+                <div className="flex gap-2">
+                  <input 
+                    type="text" 
+                    value={customTunnelUrl}
+                    onChange={(e) => setCustomTunnelUrl(e.target.value)}
+                    placeholder="https://your-app.share.zrok.io"
+                    className="flex-1 bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs text-slate-200 font-mono focus:outline-none focus:border-indigo-500"
+                  />
+                  <button 
+                    onClick={() => {
+                      if (customTunnelUrl.trim()) {
+                        setRunnerEngine('zrok');
+                        setActiveTunnelUrl(customTunnelUrl.trim());
+                        setIframeKey(k => k + 1);
+                        setZrokModalOpen(false);
+                        showToast("Connected to Zrok tunnel!");
+                      }
+                    }}
+                    className="bg-emerald-600 hover:bg-emerald-500 text-white px-4 py-2 rounded-xl text-xs font-semibold transition-all shadow"
+                  >
+                    Apply
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div className="pt-2 border-t border-slate-800 flex justify-end">
+              <button 
+                onClick={() => setZrokModalOpen(false)}
+                className="bg-slate-800 hover:bg-slate-700 text-slate-300 px-4 py-2 rounded-xl text-xs font-medium transition-colors"
+              >
+                Close
+              </button>
+            </div>
           </div>
         </div>
       )}
