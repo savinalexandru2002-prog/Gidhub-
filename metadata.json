@@ -1,0 +1,6 @@
+{
+  "name": "GitHub Project Hub & AI Search",
+  "description": "Comprehensive GitHub repository management, advanced search, code review, and AI insights using GitHub PAT and Gemini.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
